@@ -29,6 +29,7 @@ def main():
     parser.add_argument("--width", type=float, default=10, help="坑的半高宽，mm")
     parser.add_argument("--depths", type=float, nargs="+", default=DEPTHS, help="坑的深度，mm")
     parser.add_argument("--name", default="limits", help="结果放进 results/ 下的哪个文件夹")
+    parser.add_argument("--distance", type=float, default=EFFECTIVE_MM, help="改用别的等效距离（mm）；按镜头焦距反推是 394")
     args = parser.parse_args()
     alarm = json.loads((Path(args.out) / "alarm.json").read_text(encoding="utf-8"))["alarm"]
     models = [m for _, m in load_models(args.work, "rgb")][:4]
@@ -37,7 +38,7 @@ def main():
     spots = np.argwhere(frame.usable & (frame.to_edge >= 6))
     size, rows = args.width / 2.355 / CELL_MM, []
     for depth in args.depths:
-        reach = depth / (size * CELL_MM) / np.exp(0.5) * EFFECTIVE_MM / CELL_MM
+        reach = depth / (size * CELL_MM) / np.exp(0.5) * args.distance / CELL_MM
         hit = total = 0
         for _ in range(3):
             shift, placed = np.zeros((2, frame.h, frame.w), np.float32), []

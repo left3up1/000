@@ -131,7 +131,7 @@ def main():
     parser.add_argument("--each", type=int, default=16, help="每轮每种坑压几个")
     parser.add_argument("--pair", action="store_true", help="再测两张照片合起来判断")
     parser.add_argument("--blur", type=float, help="改用别的镜头模糊（同色像素），看结果稳不稳；真实照片实测约 0.15～0.48")
-    parser.add_argument("--distance", type=float, help="改用别的等效距离（mm），默认 372")
+    parser.add_argument("--distance", type=float, help="改用别的等效距离（mm），默认 372；按镜头焦距反推是 394")
     args = parser.parse_args()
     fine.LENS_BLUR, fine.EFFECTIVE_MM = args.blur or fine.LENS_BLUR, args.distance or fine.EFFECTIVE_MM
     tag = (f"_blur{args.blur:g}" if args.blur else "") + (f"_distance{args.distance:g}" if args.distance else "")
@@ -154,7 +154,7 @@ def main():
             rows.append([ball, depth, opening, *found])
             print(f"  钢球 {ball} mm 深 {depth:.2f} mm 坑口 {opening:.2f} mm：合起来 {found[0]}/{n}，只看旧照片 {found[1]}/{n}，只看新照片 {found[2]}/{n}")
         print(f"  主指标（深 0.05 mm 以上）：合起来 {total[0]}/{total[3]}，只看旧照片 {total[1]}/{total[3]}，只看新照片 {total[2]}/{total[3]}")
-        with open(out / "small_pits_ai_pair.csv", "w", newline="", encoding="utf-8-sig") as f:
+        with open(out / f"small_pits_ai_pair{tag}.csv", "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.writer(f)
             writer.writerow(["钢球_mm", "深度_mm", "坑口_mm", "两张合起来", "只看旧照片", "只看新照片", "总数"])
             writer.writerows(rows)
