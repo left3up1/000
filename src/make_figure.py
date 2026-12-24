@@ -1,117 +1,175 @@
-"""画初步验证图：左边是 AI（多色光）的前 10 个候选，右边是真坑、误报特写和各方法对比。"""
+"""画第二版的对比图。先跑 train.py、evaluate.py，以及 detect.py 的 steel_a 和 steel_b。"""
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy import ndimage as ndi
 
-from common import HEIGHT, MATCH_RADIUS, PITS, WIDTH, load_board, ranks_of_pits
-from baseline import EDGE_LIMIT, candidates
-from summarize import average_candidates
+from baseline import EDGE_LIMIT, baseline_candidates
+from evaluate import heat_maps
+from frames import FRAMES, Frame, blur, carry, find_file, needed, ranks_of_pits, read_raw
+from relief import height_map, shade
+from train import candidates
 
 FONTS = ["C:/Windows/Fonts/msyh.ttc", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", "/System/Library/Fonts/PingFang.ttc"]
-INK, MUTED, PAPER, REAL, OTHER = "#16232B", "#5B6B75", "#F7F8F8", "#FFD23F", "#FFFFFF"
-VIEW = (500, 1010, 2540, 3000)                       # 左图取景范围，原图像素
-FALSE_ALARMS = [(2080, 1488), (1768, 1720), (1752, 1208)]  # 看起来是划痕或污迹的误报
-S = 2                                                # 两倍像素，放大也清楚
+INK, MUTED, PAPER, REAL, GRAY, BLUE = "#191919", "#666666", "#ffffff", "#ffd23f", "#b9bdc2", "#257de0"
+VERSION1 = {"steel_a": 10, "steel_b": 12}  # 第一版 AI 的成绩，见 v1/
+S = 2
 
 
-def relative(plane, clipped, fine, back):
-    ok = ~ndi.binary_dilation(clipped, iterations=2)
-    kept = np.where(ok, plane, 0)
-    a = ndi.gaussian_filter(kept, fine) / np.maximum(ndi.gaussian_filter(ok * 1.0, fine), 1e-3)
-    b = ndi.gaussian_filter(kept, back) / np.maximum(ndi.gaussian_filter(ok * 1.0, back), 1e-3)
-    return np.where(ok, (a - b) / np.maximum(b, 10), 0)
+def crop(image, scale, box):
+    return image.crop(tuple(int(round(v * scale)) for v in box))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--raw", required=True, help="BayerRG8 原始图")
+    parser.add_argument("--data", default="data")
     parser.add_argument("--work", default="work")
-    parser.add_argument("--out", default="results/车壳凹坑_AI初步验证.png")
+    parser.add_argument("--out", default="results")
     parser.add_argument("--font", help="中文字体文件")
     args = parser.parse_args()
     font_path = args.font or next((f for f in FONTS if Path(f).exists()), None)
     if font_path is None:
         parser.error("没找到中文字体，请用 --font 指定")
+    canvas = Image.new("RGB", (1360 * S, 1062 * S), PAPER)
+    draw = ImageDraw.Draw(canvas)
 
-    board = load_board(args.raw)
-    found, _ = average_candidates(args.work, "rgb_plain", board)
-    green, _ = average_candidates(args.work, "g_plain", board)
-    if not found or not green:
-        parser.error("work/ 里没有训练结果，先跑 train_probe.py 的 rgb 和 g 两种设置")
-    old = candidates(board)
-    bars = [("现有算法", max(ranks_of_pits([c[:3] for c in old])), "#7A8B95"),
-            ("AI（多色光）", max(ranks_of_pits(found)), "#1F7A8C"),
-            ("AI（只用绿色通道）", max(ranks_of_pits(green)), "#9DB4BC"),
-            ("现有算法 + 去掉贴边候选", max(ranks_of_pits([c[:3] for c in old if c[3] >= EDGE_LIMIT])), "#7A8B95")]
-
-    raw = np.fromfile(args.raw, np.uint8).reshape(HEIGHT, WIDTH).astype(np.float32)
-    planes = np.stack([raw[::2, ::2], (raw[::2, 1::2] + raw[1::2, ::2]) / 2, raw[1::2, 1::2]])
-    clipped = np.stack([raw[::2, ::2] == 255, (raw[::2, 1::2] == 255) | (raw[1::2, ::2] == 255), raw[1::2, 1::2] == 255])
-    maps = [relative(p, c, 2.2, 32) for p, c in zip(planes, clipped)]
-
-    image = Image.new("RGB", (1256 * S, 790 * S), PAPER)
-    draw = ImageDraw.Draw(image)
-
-    def text(x, y, words, size, fill=INK, anchor="la", outline=False):
-        extra = dict(stroke_width=2 * S, stroke_fill="#101010") if outline else {}
+    def text(x, y, words, size, fill=INK, anchor="la", halo=False):
+        extra = dict(stroke_width=2 * S, stroke_fill="#101010") if halo else {}
         draw.text((x * S, y * S), words, font=ImageFont.truetype(font_path, size * S), fill=fill, anchor=anchor, **extra)
 
     def ring(x, y, r, color, width):
         draw.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], outline=color, width=int(width * S))
 
-    def closeup(px, py, x, y, half=60, side=166):
-        cx, cy = int(px // 2), int(py // 2)
-        patch = np.stack([m[cy - half:cy + half + 1, cx - half:cx + half + 1] for m in maps], -1)
-        tile = Image.fromarray(np.uint8(np.clip(patch / 0.16 * 127 + 128, 0, 255))).resize((side * S, side * S), Image.Resampling.BICUBIC)
-        image.paste(tile, (x * S, y * S))
+    taken = []
 
-    left, top, width, height = 30, 98, 640, 624
-    x0, y0, x1, y1 = VIEW
-    photo = np.stack([p[y0 // 2:y1 // 2, x0 // 2:x1 // 2] for p in planes], -1)
-    photo = Image.fromarray(np.uint8(255 * (photo / 255) ** (1 / 1.8))).resize((width * S, height * S), Image.Resampling.BICUBIC)
-    image.paste(photo, (left * S, top * S))
-    zoom, ranks = width / (x1 - x0), ranks_of_pits(found)
-    text(30, 24, f"AI 初步验证：前 {max(ranks)} 个候选里包含全部 3 个真凹坑，误报里有划痕和污迹", 25)
-    text(30, 62, "训练只用仿真凹坑，没用任何真凹坑样本；8 次训练结果取平均。圆圈旁的数字是 AI 排名。", 15, MUTED)
-    for i, (x, y, _) in enumerate(found[:10], 1):
-        if i in ranks:
-            j = ranks.index(i)
-            cx, cy = left + (PITS[j][0] - x0) * zoom, top + (PITS[j][1] - y0) * zoom
-            ring(cx, cy, 19, REAL, 3)
-            text(cx, cy - 32, f"坑{j + 1} · 第{i}", 15, REAL, "mm", outline=True)
-        else:
-            cx, cy = left + (x - x0) * zoom, top + (y - y0) * zoom
-            ring(cx, cy, 13, OTHER, 1.5)
-            crowded = any(0 < p[0] - x < 260 and abs(p[1] - y) < 120 for p in PITS)
-            to_left = crowded or cx + 19 > left + width - 22
-            text(cx - 18 if to_left else cx + 18, cy, str(i), 14, OTHER, "rm" if to_left else "lm", outline=True)
-    ring(38, 745, 8, "#C79A00", 3)
-    text(54, 745, "真凹坑（人工确认）", 14, MUTED, "lm")
-    ring(207, 745, 7, MUTED, 1.5)
-    text(222, 745, "其他候选（按误报计）", 14, MUTED, "lm")
+    def label(x, y, r, words, size, fill, order, limits):
+        """把标签放在圆圈旁边第一个不挡别人的位置。"""
+        font = ImageFont.truetype(font_path, size * S)
+        w, h = draw.textlength(words, font=font) / S + 6, size + 6
+        spots = {"右": (x + r + 2, y - h / 2), "左": (x - r - 2 - w, y - h / 2), "下": (x - w / 2, y + r + 1), "上": (x - w / 2, y - r - 1 - h)}
 
-    text(700, 98, "真凹坑：一团紧凑的暗斑，紧挨着亮斑", 17)
-    for j, x in enumerate((700, 880, 1060)):
-        closeup(*PITS[j], x, 128)
-        text(x, 300, f"坑{j + 1}  AI 第 {ranks[j]}", 14, MUTED)
-    text(700, 352, "典型误报：细长的划痕或污迹", 17)
-    for (px, py), x in zip(FALSE_ALARMS, (700, 880, 1060)):
-        rank = next((i for i, c in enumerate(found, 1) if np.hypot(c[0] - px, c[1] - py) <= MATCH_RADIUS), None)
-        closeup(px, py, x, 382)
-        text(x, 554, f"AI 第 {rank}", 14, MUTED)
-    text(700, 606, "找全 3 个坑，需要人工看几个候选？", 17)
-    for i, (label, value, color) in enumerate(bars):
-        y = 640 + 27 * i
-        text(700, y + 9, label, 14, INK, "lm")
-        draw.rectangle([905 * S, (y + 1) * S, (905 + value * 17) * S, (y + 18) * S], fill=color)
-        text(913 + value * 17, y + 9, str(value), 14, INK, "lm")
-    text(700, 757, "只有 1 帧图、3 个坑：能说明方向可行，不能当作检出率。", 14, "#A33A2A")
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    image.save(args.out, optimize=True)
-    print("已保存", args.out)
+        def clash(box):
+            a, b = box
+            outside = a < limits[0] or a + w > limits[1]
+            return 1e4 * outside + sum(max(0, min(a + w, c + e) - max(a, c)) * max(0, min(b + h, d + f) - max(b, d)) for c, d, e, f in taken)
+
+        a, b = min((spots[k] for k in order), key=clash)
+        taken.append((a, b, w, h))
+        text(a + w / 2, b + h / 2, words, size, fill, "mm", halo=True)
+
+    def paste(image, x, y, w, h):
+        canvas.paste(image.convert("RGB").resize((int(w * S), int(h * S)), Image.Resampling.BICUBIC), (int(x * S), int(y * S)))
+
+    # ---- 上排：没见过的照片，现有算法和新 AI ----
+    info = FRAMES["steel_b"]
+    frame, pits = Frame.load("steel_b", args.data), info["pits"]
+    planes, _ = read_raw(find_file(args.data, info["file"]), info["bits"])
+    usable, maps = heat_maps("steel_b", frame, args.work, "rgb")
+    heat = np.mean([h for _, h in maps], 0)
+    new, old = candidates(frame, heat, usable), baseline_candidates("steel_b", args.data)
+    box, w, h = (590, 1330, 2560, 2690), 640, 442  # 取景范围，原图像素
+    zoom = w / (box[2] - box[0])
+    photo = np.clip(np.moveaxis(planes, 0, -1) / 255, 0, 1) ** (1 / 2.0)
+    text(30, 22, "新 AI 在没见过的照片上，前 3 名正好是 3 个真凹坑", 27)
+    text(30, 62, "同一块钢板换了位置重拍，这张照片没参与训练和调参。数字是候选的排名，黄圈是人工确认的凹坑。", 15, MUTED)
+
+    def place(px, py, left):
+        return left + (px - box[0]) * zoom, 130 + (py - box[1]) * zoom
+
+    rank_old, rank_new = ranks_of_pits(old, pits), ranks_of_pits(new, pits)
+    text(30, 98, f"现有算法：要看 {needed(rank_old)} 个候选才能找全", 18)
+    paste(crop(Image.fromarray(np.uint8(photo * 255)), 0.5, box), 30, 130, w, h)
+    others = [(i, *place(c[0], c[1], 30)) for i, c in enumerate(old[:needed(rank_old)], 1) if i not in rank_old]
+    taken += [(x - 11, y - 11, 22, 22) for _, x, y in others] + [(x - 17, y - 17, 34, 34) for x, y in (place(*p, 30) for p in pits)]
+    for _, x, y in others:
+        ring(x, y, 11, "#ffffff", 1.5)
+    for j, (p, r) in enumerate(zip(pits, rank_old), 1):
+        x, y = place(*p, 30)
+        ring(x, y, 17, REAL, 3)
+        label(x, y, 17, f"坑{j} · 第{r}", 15, REAL, "上左下右", (30, 30 + w))
+    for i, x, y in others:
+        label(x, y, 11, str(i), 13, "#ffffff", "右左下上", (30, 34 + w))
+    text(690, 98, f"新 AI：前 {needed(rank_new)} 个就找全", 18)
+    dim = photo.mean(-1, keepdims=True) * np.array([0.55, 0.60, 0.68])
+    glow = np.zeros(photo.shape[:2], np.float32)
+    big = np.asarray(Image.fromarray(blur(heat, 0.8) * usable).resize((frame.w * 4, frame.h * 4), Image.Resampling.BICUBIC))
+    glow[frame.y0:frame.y0 + frame.h * 4, frame.x0:frame.x0 + frame.w * 4] = big
+    a = np.clip((glow - 0.25) / 0.6, 0, 1)[..., None]
+    hot = np.stack([np.ones_like(glow), 0.35 + 0.6 * np.clip(glow, 0, 1), 0.15 * np.ones_like(glow)], -1)
+    paste(crop(Image.fromarray(np.uint8(np.clip(dim * (1 - a) + hot * a, 0, 1) * 255)), 0.5, box), 690, 130, w, h)
+    for j, (p, r) in enumerate(zip(pits, rank_new), 1):
+        x, y = place(*p, 690)
+        ring(x, y, 17, REAL, 3)
+        text(x, y + 30, f"坑{j} · 第{r}", 15, REAL, "mm", halo=True)
+    text(1322, 584, "橙色越亮，AI 越认为是凹坑", 13, MUTED, "ra")
+
+    # ---- 下排左：由颜色反算的起伏 ----
+    first = Frame.load("steel_a", args.data)
+    depths = {1: [], 2: [], 3: []}  # 两张照片各自估算的深度
+    for name in ("steel_a", "steel_b"):
+        with open(Path(args.out) / f"candidates_{name}.csv", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                for j, (px, py) in enumerate(FRAMES[name]["pits"], 1):
+                    if row["估算深度_mm"] and np.hypot(float(row["x"]) - px, float(row["y"]) - py) <= 60:
+                        depths[j].append(float(row["估算深度_mm"]))
+    text(30, 618, "从颜色反算的板面起伏（真实数据，不是示意图）", 18)
+
+    def relief_panel(f, height, view, x, y, tall):
+        full = Image.new("RGB", (4096 // 2, 3000 // 2), "#1f1f1f")
+        full.paste(shade(f, height), (f.x0, f.y0))
+        scale = tall / (view[3] - view[1])
+        paste(crop(full, 0.5, view), x, y, (view[2] - view[0]) * scale, tall)
+        return lambda px, py: (x + (px - view[0]) * scale, y + (py - view[1]) * scale)
+
+    both = height_map(first, [(frame, carry("steel_b", "steel_a", frame, first))])
+    at = relief_panel(first, both, (1250, 1030, 2560, 1730), 30, 650, 318)
+    for j, p in enumerate(FRAMES["steel_a"]["pits"], 1):
+        x, y = at(*p)
+        ring(x, y, 27, REAL, 2.5)
+        near = min(x, 30 + 595 - 72)
+        text(near, y + 41, f"坑{j}", 14, REAL, "mm", halo=True)
+        if depths[j]:
+            low, high = min(depths[j]), max(depths[j])
+            words = f"{low:.2f}" if high - low < 0.005 else f"{low:.2f}～{high:.2f}"
+            text(near, y + 60, f"深约 {words} mm", 13, "#ffffff", "mm", halo=True)
+    text(30, 976, "钢板，由两张不同位置的照片合起来反算；深度是两张照片各自的估算值", 14, MUTED)
+    alu = Frame.load("aluminium", args.data)
+    usable_alu, maps_alu = heat_maps("aluminium", alu, args.work, "rgb")
+    found = candidates(alu, np.mean([h for _, h in maps_alu], 0), usable_alu)
+    at = relief_panel(alu, height_map(alu), (1640, 830, 2290, 2130), 645, 650, 318)
+    for i, (px, py, _) in enumerate(found[:2], 1):
+        x, y = at(px, py)
+        ring(x, y, 18, "#ffffff", 2)
+        text(x - 24, y, f"疑似 · 第{i}", 13, "#ffffff", "rm", halo=True)
+    text(645, 976, "铝板，没人标过坑", 14, MUTED)
+    text(645, 995, "2 处疑似，要摸实物确认", 14, MUTED)
+
+    # ---- 下排右：各方法对比 ----
+    text(870, 618, "找全 3 个坑要看几个候选（越少越好）", 18)
+    y = 654
+    for name, title in (("steel_a", "旧照片（调方法时用过）"), ("steel_b", "没见过的照片")):
+        base = baseline_candidates(name, args.data)
+        f = Frame.load(name, args.data)
+        use, hm = heat_maps(name, f, args.work, "rgb")
+        rows = [("现有算法", needed(ranks_of_pits(base, FRAMES[name]["pits"]))),
+                ("现有算法，去掉贴边", needed(ranks_of_pits([c for c in base if c[3] >= EDGE_LIMIT], FRAMES[name]["pits"]))),
+                ("第一版 AI", VERSION1[name]),
+                ("新 AI", needed(ranks_of_pits(candidates(f, np.mean([m for _, m in hm], 0), use), FRAMES[name]["pits"])))]
+        text(870, y, title, 15, MUTED)
+        for i, (label, value) in enumerate(rows):
+            top = y + 27 + i * 29
+            text(1012, top + 9, label, 14, INK, "rm")
+            draw.rounded_rectangle([1022 * S, top * S, (1022 + value * 17) * S, (top + 18) * S], radius=4 * S,
+                                   fill=BLUE if label == "新 AI" else GRAY, corners=(False, True, True, False))
+            text(1022 + value * 17 + 8, top + 9, str(value), 15, INK, "lm")
+        y += 170
+    draw.line([30 * S, 1022 * S, 1330 * S, 1022 * S], fill="#e3e5e8", width=S)
+    text(30, 1032, "两张照片里是同一块钢板上的同 3 个坑，不能当作检出率。深度按相机离板 460 mm 粗估，还没有用实测校准。", 14, "#a33a2a")
+    path = Path(args.out) / "第二版对比.png"
+    canvas.save(path, optimize=True)
+    print("已保存", path, "排名", rank_old, rank_new)
 
 
 if __name__ == "__main__":
