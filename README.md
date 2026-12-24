@@ -48,6 +48,10 @@
 
 同样的深度，坑越宽越平缓，越难查。真正决定检出率的是坑壁坡度：约 7 mrad（0.4 度）时查出一半，约 10.5 mrad 时查出八成。现有 3 个坑宽约 10 mm，深约 0.07～0.16 mm。深度按相机离板 460 mm 粗估，还没有用实测校准。
 
+除了坡度，还要看光照背景变化得快不快、板面噪声大不大。三者合成一个信噪比，三张照片都在 4.2～5.2 时查出一半，所以只看照片就能大致画出哪里能查到多浅。下图是宽 10 mm 的坑，颜色越深越难查：
+
+![每个位置能查到多浅的坑](results/principle/能查多浅.png)
+
 ## 细网格查小坑
 
 1～3 mm 的小坑用 0.27 mm 一格的细网格来查：先按物理规律挑出可疑点，再由 AI 逐个判断。
@@ -65,7 +69,7 @@
 - **误报。** 三张真实照片上各有 1 处小坑报警。铝板那处很像真坑；两张钢板照片的那两处，在另一张的同一位置没有反应，应是误报。
 - **不怕镜头稍糊。** 真实照片实测模糊约 0.15～0.48 个同色像素，仿真按 0.5 算。模糊加倍后，深 0.05 mm 以上的坑单张仍查出 95%，加到 3 倍是 88%。极浅的坑很依赖对焦。
 - **合判的报警线** 是在这两张照片上定的（最多允许 1 处误报），成绩可能略偏乐观。
-- **铝板上低一些。** 同样的仿真小坑放进铝板照片，深 0.05 mm 以上的单张查出 88%，钢板是 98%，原因还没查清。
+- **铝板上低一些。** 同样的仿真小坑放进铝板照片，深 0.05 mm 以上的单张查出 88%，钢板是 98%。主要是铝板照片里光照变化平缓的地方多（占 40%，钢板约一成），报警线对它也偏严；换成它自己的报警线能查出 92%。
 - **速度。** 每张照片约 10 秒（单核），还没有优化。
 
 ## 文件
@@ -81,7 +85,9 @@
 | `src/fine.py`、`src/train_fine.py`、`src/evaluate_fine.py` | 细网格：渲染小坑和挑可疑点、训练、考试 |
 | `src/small_pits.py` | 动手前的可行性估算：小坑的像素够不够 |
 | `src/frames.py`、`src/baseline.py` | 读图和现有算法 |
-| `src/check_direction.py`、`src/check_third_colour.py`、`src/check_slope.py`、`src/check_colours.py` | 研究报告里的四项原理检验 |
+| `src/check_direction.py`、`src/check_third_colour.py`、`src/check_slope.py`、`src/check_colours.py`、`src/check_depth.py`、`src/check_shape.py` | 研究报告里只看照片的六项检验 |
+| `src/check_sensitivity.py`、`src/slope_exam.py`、`src/check_aluminium.py` | 研究报告里要用到 AI 的检验：哪里查得出来、靠什么认出坑、铝板为什么低 |
+| `src/make_figure_where.py` | 画光照方向图和上面那张“能查到多浅”的图 |
 | `results/` | 对比表、逐次结果、候选清单和图；原理检验的结果在 `results/principle/` |
 | `研究报告.md`、`研究报告.docx` | 方法原理、推导、验证和局限，配图在 `docs/研究报告/`；Word 版内容相同，图表带编号 |
 | `课题方案.md` | 目标、创新点、实验设计和 16 周进度，配图在 `docs/` |
@@ -119,22 +125,25 @@ python src/evaluate_fine.py
 python src/evaluate_fine.py --pair
 ```
 
-四项原理检验只看照片，不需要训练，四核机器上一共约 2 分钟：
+六项检验只看照片，不需要训练，四核机器上一共约 3 分钟：
 
 ```bash
 python src/check_direction.py
-```
-
-```bash
 python src/check_third_colour.py
-```
-
-```bash
 python src/check_slope.py
+python src/check_colours.py
+python src/check_depth.py
+python src/check_shape.py
 ```
 
+下面几项要用到 AI。先跑完上面粗细两套网格的训练和对比，再跑它们，一共约 10 分钟：
+
 ```bash
-python src/check_colours.py
+python src/check_sensitivity.py
+python src/slope_exam.py evidence
+python src/slope_exam.py colours
+python src/check_aluminium.py
+python src/make_figure_where.py
 ```
 
 报告里灯框倒影那项检验要用到没公开的灯框图纸，代码没有放上来。
