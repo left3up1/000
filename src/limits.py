@@ -17,7 +17,7 @@ from measure import EFFECTIVE_MM
 from physics import dent_shift, features, relight
 from train import GUARD, score_map
 
-DEPTHS = (0.02, 0.04, 0.06, 0.09, 0.13)
+DEPTHS = [0.02, 0.04, 0.06, 0.09, 0.13]
 
 
 def main():
@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--out", default="results")
     parser.add_argument("--frame", choices=["steel_a", "steel_b"], default="steel_b")
     parser.add_argument("--width", type=float, default=10, help="坑的半高宽，mm")
+    parser.add_argument("--depths", type=float, nargs="+", default=DEPTHS, help="坑的深度，mm")
+    parser.add_argument("--name", default="limits", help="结果放进 results/ 下的哪个文件夹")
     args = parser.parse_args()
     alarm = json.loads((Path(args.out) / "alarm.json").read_text(encoding="utf-8"))["alarm"]
     models = [m for _, m in load_models(args.work, "rgb")][:4]
@@ -34,7 +36,7 @@ def main():
     pits = np.array([frame.to_cell(p) for p in FRAMES[args.frame]["pits"]])
     spots = np.argwhere(frame.usable & (frame.to_edge >= 6))
     size, rows = args.width / 2.355 / CELL_MM, []
-    for depth in DEPTHS:
+    for depth in args.depths:
         reach = depth / (size * CELL_MM) / np.exp(0.5) * EFFECTIVE_MM / CELL_MM
         hit = total = 0
         for _ in range(3):
@@ -58,7 +60,7 @@ def main():
                 hit += bool(heat[max(0, cy - 3):cy + 4, max(0, cx - 3):cx + 4].max() >= alarm)
         rows.append([args.frame, args.width, depth, hit, total])
         print(f"{args.frame} 宽 {args.width:g} mm 深 {depth:.2f} mm：报警 {hit}/{total}", flush=True)
-    path = Path(args.out) / "limits" / f"{args.frame}_{args.width:g}mm.csv"
+    path = Path(args.out) / args.name / f"{args.frame}_{args.width:g}mm.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
