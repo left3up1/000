@@ -6,7 +6,8 @@ from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
 HEIGHT, WIDTH = 3000, 4096
-CELL = 4                 # 1 个工作格 = 4 个同色像素 = 8 个原图像素
+CELL = 4                 # 粗网格：1 格 = 4 个同色像素 = 8 个原图像素，约 1.1 mm，查宽而浅的坑
+FINE = 1                 # 细网格：1 格 = 1 个同色像素 = 2 个原图像素，约 0.27 mm，查小坑
 MM_PER_PX = 25 / 183.3   # 由光学平台 25 mm 孔距量得，1 mm 约 7.3 个原图像素
 CELL_MM = 2 * CELL * MM_PER_PX
 MIN_LIGHT = 12           # 平均亮度低于它（按 0～255 算）的地方看不清，不判断
@@ -46,6 +47,14 @@ def read_raw(path, bits):
     return planes, clipped
 
 
+def large_only(clipped, area=600):
+    """只留大片过曝（约 45 平方毫米以上）。小亮点可能正是坑反出来的光，细网格里不能屏蔽。"""
+    label, count = ndi.label(clipped)
+    if not count:
+        return clipped
+    return np.isin(label, np.where(np.bincount(label.ravel())[1:] >= area)[0] + 1)
+
+
 def outline_mask(outline, size):
     canvas = Image.new("L", (WIDTH // 2, HEIGHT // 2))
     scale = np.array([WIDTH // 2, HEIGHT // 2]) / np.array(size)
@@ -63,7 +72,9 @@ def find_file(folder, name):
 class Frame:
     """一张板的照片。light 是三色亮度，lit 是有效格子，field 是平滑后的光照背景。"""
 
-    def __init__(self, path, bits, outline, size, min_light=MIN_LIGHT):
+    def __init__(self, path, bits, outline, size, min_light=MIN_LIGHT, cell=CELL):
+        self.cell, self.cell_mm = cell, 2 * cell * MM_PER_PX
+        self.back = 8.0 if cell == CELL else 16.0  # 光照背景的平滑尺度，单位是格
         planes, clipped = read_raw(path, bits)
         plate = outline_mask(outline, size)
         yy, xx = np.where(plate)
@@ -71,9 +82,12 @@ class Frame:
         self.y0, y1 = max(0, yy.min() - 12), min(HEIGHT // 2, yy.max() + 13)
         window = np.s_[self.y0:y1, self.x0:x1]
         inside = ndi.binary_erosion(plate[window], iterations=8)
-        self.h, self.w = (n // CELL for n in inside.shape)
+        self.h, self.w = (n // cell for n in inside.shape)
         light, lit = [], []
+        self.top = 255.0 if bits == 8 else (4070 - 240) * (255 / 3855)  # 过曝时的亮度
         for plane, clip in zip(planes, clipped):
+            if cell == FINE:
+                clip = large_only(clip)
             ok = (inside & ~ndi.binary_dilation(clip[window], iterations=2)
                   & (blur(plane[window], 12) >= min_light) & (plane[window] >= 0.4 * min_light))
             share = self._shrink(ok.astype(np.float32))
@@ -82,7 +96,7 @@ class Frame:
             lit.append(share > 0.9)
         self.lit = np.stack(lit)
         self.light = np.where(self.lit, np.stack(light), 0).astype(np.float32)
-        self.field = np.stack([masked_blur(a, v, 4.0) for a, v in zip(self.light, self.lit)])
+        self.field = np.stack([masked_blur(a, v, 4.0 * CELL / cell) for a, v in zip(self.light, self.lit)])
         self.usable = self.lit.any(0)
         self.to_edge = ndi.distance_transform_edt(self.usable)
         self.gy, self.gx = np.mgrid[:self.h, :self.w].astype(np.float32)
@@ -93,13 +107,14 @@ class Frame:
         return cls(find_file(folder, info["file"]), info["bits"], info["outline"], info["size"], **kw)
 
     def _shrink(self, a):
-        return a[:self.h * CELL, :self.w * CELL].reshape(self.h, CELL, self.w, CELL).mean((1, 3))
+        n = self.cell
+        return a[:self.h * n, :self.w * n].reshape(self.h, n, self.w, n).mean((1, 3))
 
     def to_cell(self, xy):
-        return (np.asarray(xy, float) / 2 - [self.x0, self.y0]) / CELL - 0.5
+        return (np.asarray(xy, float) / 2 - [self.x0, self.y0]) / self.cell - 0.5
 
     def to_raw(self, x, y):
-        return 2 * (CELL * (x + 0.5) + self.x0), 2 * (CELL * (y + 0.5) + self.y0)
+        return 2 * (self.cell * (x + 0.5) + self.x0), 2 * (self.cell * (y + 0.5) + self.y0)
 
 
 def carry(name_from, name_to, frame_from, frame_to):
@@ -108,7 +123,8 @@ def carry(name_from, name_to, frame_from, frame_to):
     turn = (b1 - b0) / (a1 - a0)
     x, y = frame_to.to_raw(frame_to.gx, frame_to.gy)
     z = b0 + turn * (x + 1j * y - a0)
-    cx, cy = (z.real / 2 - frame_from.x0) / CELL - 0.5, (z.imag / 2 - frame_from.y0) / CELL - 0.5
+    n = frame_from.cell
+    cx, cy = (z.real / 2 - frame_from.x0) / n - 0.5, (z.imag / 2 - frame_from.y0) / n - 0.5
     return (cy, cx), np.angle(turn), abs(turn)
 
 

@@ -12,8 +12,8 @@ from pathlib import Path
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 
-import frames
 import physics
+from frames import CELL, FRAMES, Frame, blur, find_peaks
 from measure import EFFECTIVE_MM
 
 
@@ -27,16 +27,13 @@ def main():
     parser.add_argument("--widths", type=float, nargs="+", default=[0.5, 0.7, 1.0], help="坑的半高宽，mm")
     parser.add_argument("--depths", type=float, nargs="+", default=[0.02, 0.05, 0.10], help="坑的深度，mm")
     args = parser.parse_args()
-    frames.CELL, k = args.cell, 4 / args.cell
-    physics.BACK = 8.0 * k / (2 if args.cell == 1 else 1)
-    frame = frames.Frame.load(args.frame, args.data)
-    frame.field = np.stack([frames.masked_blur(a, v, 4.0 * k) for a, v in zip(frame.light, frame.lit)])
-    cell_mm = 2 * args.cell * frames.MM_PER_PX
-    pits = np.array([frame.to_cell(p) for p in frames.FRAMES[args.frame]["pits"]])
+    frame, k = Frame.load(args.frame, args.data, cell=args.cell), CELL / args.cell
+    cell_mm = frame.cell_mm
+    pits = np.array([frame.to_cell(p) for p in FRAMES[args.frame]["pits"]])
     away = np.min([np.hypot(frame.gx - x, frame.gy - y) for x, y in pits], 0) > 16 * k
     clear = frame.usable & away
     plain = physics.strongest(physics.match(frame, frame.light)[2])
-    alarm = frames.find_peaks(np.where(clear & (frame.to_edge >= 3 * k), plain, -9), clear & (frame.to_edge >= 3 * k), keep=1)[0][2]
+    alarm = find_peaks(np.where(clear & (frame.to_edge >= 3 * k), plain, -9), clear & (frame.to_edge >= 3 * k), keep=1)[0][2]
     spots, rng, rows = np.argwhere(clear & (frame.to_edge >= 6 * k)), np.random.default_rng(3), []
     for width in args.widths:
         size = width / 2.355 / cell_mm * args.zoom
@@ -56,7 +53,7 @@ def main():
                 shift[0][part] -= dx * pull
                 shift[1][part] -= dy * pull
                 placed.append((cx, cy))
-            change = np.stack([frames.blur(a, 0.5 / args.cell) for a in physics.relight(frame, np.ones_like(frame.light), shift)])
+            change = np.stack([blur(a, 0.5 / args.cell) for a in physics.relight(frame, np.ones_like(frame.light), shift)])
             score = physics.strongest(physics.match(frame, np.where(frame.lit, frame.light * change, 0))[2])
             hit = sum(bool(score[max(0, y - 2):y + 3, max(0, x - 2):x + 3].max() >= alarm) for x, y in placed)
             rows.append([args.frame, args.zoom, args.cell, width, depth, hit, len(placed)])

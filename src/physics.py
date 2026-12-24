@@ -9,13 +9,12 @@ from scipy import ndimage as ndi
 
 from frames import blur, masked_blur
 
-SCALES = (1.25, 2.0, 3.2, 5.0)  # 找坑的尺度（高斯半径），单位是工作格
-BACK = 8.0                      # 光照背景的平滑尺度，单位是工作格
+SCALES = (1.25, 2.0, 3.2, 5.0)  # 找坑的尺度（高斯半径），单位是格
 
 
 def contrast_and_slope(frame, light):
     """每种颜色相对背景的明暗 r，以及背景亮度取对数后的梯度 g。"""
-    back = np.stack([masked_blur(a, v, BACK) for a, v in zip(light, frame.lit)])
+    back = np.stack([masked_blur(a, v, frame.back) for a, v in zip(light, frame.lit)])
     fine = np.stack([masked_blur(a, v, 0.75) for a, v in zip(light, frame.lit)])
     r = np.where(frame.lit, fine / np.maximum(back, 1e-3) - 1, 0)
     log_back = np.log(np.maximum(back, 0.5))
