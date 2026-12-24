@@ -72,6 +72,20 @@
 - **铝板上低一些。** 同样的仿真小坑放进铝板照片，深 0.05 mm 以上的单张查出 88%，钢板是 98%。主要是铝板照片里光照变化平缓的地方多（占 40%，钢板约一成），报警线对它也偏严；换成它自己的报警线能查出 92%。
 - **速度。** 每张照片约 10 秒（单核），还没有优化。
 
+## 换成公开的真实数据
+
+自己的真坑只有 3 个，又都在同一块钢板上，所以又用两套公开的真实数据检验。它们的材料、灯光和相机都不一样；规律、依据和训练办法没有改。
+
+![公开铝板上的真坑](results/plates/真铝板.jpg)
+
+- **方向规律成立。** [德国宇航中心的铝板照片](https://zenodo.org/records/17900121)里，7 个真坑一共看清 975 次，算出的变亮方向平均差 18 度；没有坑的地方平均差 92 度。前提是坑外的光照平滑：四块喷漆板大多不满足，方向就算不准（只有 44% 在 30 度以内）；自己的两张钢板照片有八成以上的位置满足。
+- **没见过真缺陷的 AI，也能找到真缺陷。** [50 个公开的金属垫圈](https://zenodo.org/records/7410513)上有 151 处坑状缺陷，每个垫圈最多误报 1 处时，只用仿真坑训练查出 59%，用人工标注的真缺陷训练查出 56%；把仿真坑的光照方向打乱，降到 46%。
+- **拍两个位置再合判，真坑查得更全。** 公开铝板上误报同样多时（平均每次 0.2 处），AI 的查出率从单张 65% 提高到两张合判 78%；允许每次误报 1 处时，从 77% 提高到 92%。
+- **单张铝板照片上，AI 没有超过只看规律。** 平均每 5 张照片误报 1 处时，AI 查出 55%，不训练、只看规律是 62%。
+- **灯要各占一侧，还要架高。** 在垫圈的真实缺陷上，三种颜色各占一侧查出 62%，单色照满一圈只有 22%；灯的仰角从 70 度降到 45 度，查出率从 57% 降到 38%。
+
+这些数据没有给出深度，也没有钢球压的 1～3 mm 小坑，所以替代不了试验板。铝板照片的作者是 Ronja vom Schemm，MIT 许可，图里做了裁剪、调了明暗、加了箭头。垫圈数据的许可（CC BY-NC-ND 4.0）不允许分发加工过的图片，这里只有数字。
+
 ## 文件
 
 | 位置 | 内容 |
@@ -85,9 +99,11 @@
 | `src/fine.py`、`src/train_fine.py`、`src/evaluate_fine.py` | 细网格：渲染小坑和挑可疑点、训练、考试 |
 | `src/small_pits.py` | 动手前的可行性估算：小坑的像素够不够 |
 | `src/frames.py`、`src/baseline.py` | 读图和现有算法 |
-| `src/check_direction.py`、`src/check_third_colour.py`、`src/check_slope.py`、`src/check_colours.py`、`src/check_depth.py`、`src/check_shape.py` | 研究报告里只看照片的六项检验 |
+| `src/check_direction.py`、`src/check_third_colour.py`、`src/check_slope.py`、`src/check_colours.py`、`src/check_depth.py`、`src/check_shape.py`、`src/check_smooth.py` | 研究报告里只看照片的七项检验 |
 | `src/check_sensitivity.py`、`src/slope_exam.py`、`src/check_aluminium.py` | 研究报告里要用到 AI 的检验：哪里查得出来、靠什么认出坑、铝板为什么低 |
 | `src/make_figure_where.py` | 画光照方向图和上面那张“能查到多浅”的图 |
+| `src/plates.py`、`src/make_figure_plates.py` | 用公开的金属板照片检验变亮方向和 AI，结果和图在 `results/plates/` |
+| `src/washers.py` | 用公开的金属垫圈检验规律、训练办法和灯光排布，结果在 `results/washers/` |
 | `results/` | 对比表、逐次结果、候选清单和图；原理检验的结果在 `results/principle/` |
 | `研究报告.md`、`研究报告.docx` | 方法原理、推导、验证和局限，配图在 `docs/研究报告/`；Word 版内容相同，图表带编号 |
 | `课题方案.md` | 目标、创新点、实验设计和 16 周进度，配图在 `docs/` |
@@ -125,7 +141,7 @@ python src/evaluate_fine.py
 python src/evaluate_fine.py --pair
 ```
 
-六项检验只看照片，不需要训练，四核机器上一共约 3 分钟：
+七项检验只看照片，不需要训练，四核机器上一共约 3 分钟：
 
 ```bash
 python src/check_direction.py
@@ -134,6 +150,7 @@ python src/check_slope.py
 python src/check_colours.py
 python src/check_depth.py
 python src/check_shape.py
+python src/check_smooth.py
 ```
 
 下面几项要用到 AI。先跑完上面粗细两套网格的训练和对比，再跑它们，一共约 10 分钟：
@@ -146,7 +163,22 @@ python src/check_aluminium.py
 python src/make_figure_where.py
 ```
 
-报告里灯框倒影那项检验要用到没公开的灯框图纸，代码没有放上来。
+公开数据的检验不需要我们的原始图。先下载 [plates-11.08-fulldata-split.zip](https://zenodo.org/records/17900121)（3.8 GB）和 [washer.tar.gz](https://zenodo.org/records/7410513)（0.9 GB），解压到 `data/`。在四核机器上，金属板约 5 分钟，垫圈约 50 分钟。喷漆板加 `--plate`，比如 `python src/plates.py direction --plate plate1b`：
+
+```bash
+python src/plates.py direction
+python src/plates.py exam
+python src/plates.py repeats
+python src/make_figure_plates.py
+```
+
+```bash
+python src/washers.py law
+python src/washers.py exam
+python src/washers.py lights --seeds 1
+```
+
+报告里有两处要用到没公开的灯框图纸，代码没有放上来：灯框倒影那项检验，和灯框换一种排布的推算。
 
 给新照片找坑（粗细两套网格一起跑），轮廓填钢板四角在原图里的像素坐标：
 

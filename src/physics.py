@@ -17,6 +17,8 @@ def contrast_and_slope(frame, light):
     back = np.stack([masked_blur(a, v, frame.back) for a, v in zip(light, frame.lit)])
     fine = np.stack([masked_blur(a, v, 0.75) for a, v in zip(light, frame.lit)])
     r = np.where(frame.lit, fine / np.maximum(back, 1e-3) - 1, 0)
+    if getattr(frame, "known_slope", None) is not None:  # 灯的方向已知，不用从光照背景反推，见 washers.py
+        return r.astype(np.float32), frame.known_slope
     log_back = np.log(np.maximum(back, 0.5))
     g = np.stack([[ndi.sobel(b, 1) / 8, ndi.sobel(b, 0) / 8] for b in log_back])
     return r.astype(np.float32), g.astype(np.float32)
