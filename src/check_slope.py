@@ -3,6 +3,7 @@
 一、用照片的光照背景，算不同坡度会带来多大的亮度变化，看正比关系在哪里失效；
 二、量板面噪声随观察范围怎样变化；
 三、把 limits.py 的检出率分别按坡度、按深度排，看哪一种能把不同宽度的坑合到一条曲线上。
+旧照片训练时用过，成绩偏高，所以“查出一半要多陡”以只看没见过的照片为准。
 """
 import argparse
 import csv
@@ -87,15 +88,19 @@ def main():
     counts = {}
     for path in sorted(Path(args.limits).glob("*.csv")):
         for r in csv.DictReader(open(path, encoding="utf-8-sig")):
-            c = counts.setdefault((float(r["宽度_mm"]), float(r["深度_mm"])), [0, 0])
-            c[0] += int(r["报警数"])
-            c[1] += int(r["总数"])
-    width, depth = np.array(sorted(counts)).T
-    hit, total = np.array([counts[k] for k in sorted(counts)]).T
-    slope = 1000 * np.exp(-0.5) * depth / (width / 2.355)  # 高斯形坑最陡处的坡度，mrad
-    for label, x, unit in (("按坡度", slope, "mrad"), ("按深度", depth, "mm")):
-        half, most, _, bad = curve(x, hit, total)
-        print(f"{label}排：查出一半 {half:.3g} {unit}，查出八成 {most:.3g} {unit}，拟合偏差 {bad:.0f}")
+            for who in (r["照片"], "全部"):
+                c = counts.setdefault(who, {}).setdefault((float(r["宽度_mm"]), float(r["深度_mm"])), [0, 0])
+                c[0] += int(r["报警数"])
+                c[1] += int(r["总数"])
+    for who, words in (("steel_b", "只看没见过的照片"), ("全部", "全部照片合起来")):  # 最后一轮的“全部”写进 detection_by_slope.csv
+        if who not in counts:
+            continue
+        width, depth = np.array(sorted(counts[who])).T
+        hit, total = np.array([counts[who][k] for k in sorted(counts[who])]).T
+        slope = 1000 * np.exp(-0.5) * depth / (width / 2.355)  # 高斯形坑最陡处的坡度，mrad
+        for label, x, unit in (("按坡度", slope, "mrad"), ("按深度", depth, "mm")):
+            half, most, _, bad = curve(x, hit, total)
+            print(f"{words}，{label}排：查出一半 {half:.3g} {unit}，查出八成 {most:.3g} {unit}，拟合偏差 {bad:.0f}")
     for name, head, rows in (("brightness_by_slope.csv", ["照片", "坡度_mrad", "亮度变化", "按正比外推", "取样数"], table),
                              ("plate_noise.csv", ["照片", "观察范围_mm", "噪声"], noise),
                              ("detection_by_slope.csv", ["宽度_mm", "深度_mm", "坡度_mrad", "查出", "总数"],

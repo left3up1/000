@@ -1,6 +1,7 @@
 """仿真：往真实照片里放已知宽度和深度的坑，看新 AI 能报警多少。先跑 train.py 和 evaluate.py。
 
 坑是按训练时同样的物理规律造的，结果会偏乐观，只用来指导做多大、多深的样本。
+steel_a 是训练用过的照片，成绩更偏高，不要和 steel_b 的合在一起报。
 """
 import argparse
 import csv
