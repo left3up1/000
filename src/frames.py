@@ -98,6 +98,7 @@ class Frame:
         self.light = np.where(self.lit, np.stack(light), 0).astype(np.float32)
         self.field = np.stack([masked_blur(a, v, 4.0 * CELL / cell) for a, v in zip(self.light, self.lit)])
         self.usable = self.lit.any(0)
+        self.plate = self._shrink(plate[window].astype(np.float32)) > 0.5  # 整个板面，包括看不清的地方
         self.to_edge = ndi.distance_transform_edt(self.usable)
         self.gy, self.gx = np.mgrid[:self.h, :self.w].astype(np.float32)
 
@@ -117,15 +118,27 @@ class Frame:
         return 2 * (self.cell * (x + 0.5) + self.x0), 2 * (self.cell * (y + 0.5) + self.y0)
 
 
+def move(x, y, marks, marks_to):
+    """把一张照片里的位置换到另一张。marks、marks_to 是板上同样的两个点在两张照片里的位置，单位都是原图像素。"""
+    (a0, a1), (b0, b1) = ([complex(*c) for c in m] for m in (marks, marks_to))
+    z = b0 + (b1 - b0) / (a1 - a0) * (x + 1j * y - a0)
+    return z.real, z.imag
+
+
+def align(marks_from, marks_to, frame_from, frame_to):
+    """两张照片之间的换算：frame_to 的每一格落在 frame_from 的哪里，以及转过的角度和放大倍数。
+
+    marks_from、marks_to 是板上同样的两个点在各自照片里的位置，原图像素。
+    """
+    (a0, a1), (b0, b1) = ([complex(*c) for c in m] for m in (marks_to, marks_from))
+    turn, n = (b1 - b0) / (a1 - a0), frame_from.cell
+    x, y = move(*frame_to.to_raw(frame_to.gx, frame_to.gy), marks_to, marks_from)
+    return ((y / 2 - frame_from.y0) / n - 0.5, (x / 2 - frame_from.x0) / n - 0.5), np.angle(turn), abs(turn)
+
+
 def carry(name_from, name_to, frame_from, frame_to):
-    """同一块板的两张照片之间的换算：frame_to 的每一格落在 frame_from 的哪里，以及转过的角度和放大倍数。"""
-    (a0, a1), (b0, b1) = ([complex(*c) for c in FRAMES[n]["corners"]] for n in (name_to, name_from))
-    turn = (b1 - b0) / (a1 - a0)
-    x, y = frame_to.to_raw(frame_to.gx, frame_to.gy)
-    z = b0 + turn * (x + 1j * y - a0)
-    n = frame_from.cell
-    cx, cy = (z.real / 2 - frame_from.x0) / n - 0.5, (z.imag / 2 - frame_from.y0) / n - 0.5
-    return (cy, cx), np.angle(turn), abs(turn)
+    """已登记的两张照片之间的换算，用板的左上角和右上角对位。"""
+    return align(FRAMES[name_from]["corners"], FRAMES[name_to]["corners"], frame_from, frame_to)
 
 
 def find_peaks(score, usable, keep=60):

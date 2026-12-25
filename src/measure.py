@@ -32,6 +32,8 @@ def _fit(planes, clipped, xy, half):
         smooth = ndi.gaussian_filter(np.where(ok, plane[ya:yb, xa:xb], 0), 1.5) / np.maximum(weight, 1e-3)
         logs.append(np.log(np.maximum(smooth, 1))[::2, ::2])
         good.append(((weight > 0.98) & (smooth > 4))[::2, ::2])
+    if all(ok.sum() < 200 for ok in good):  # 三种颜色都太暗或过曝，量不了
+        return np.nan, np.nan, True, tuple(xy)
 
     def shift(p):
         px, py, size, reach, stretch, angle = p
@@ -63,12 +65,29 @@ def _fit(planes, clipped, xy, half):
                 best = found
     size, reach = best.x[2], best.x[3]
     size_mm, tilt = 2 * size * MM_PER_PX, 2 * reach * MM_PER_PX / EFFECTIVE_MM
-    return 2.355 * size_mm, tilt * size_mm * np.exp(0.5), size > 0.97 * WIDEST
+    return 2.355 * size_mm, tilt * size_mm * np.exp(0.5), size > 0.97 * WIDEST, (2 * (cx + best.x[0]), 2 * (cy + best.x[1]))
 
 
 def measure(planes, clipped, xy):
-    """用大小两个窗口各估一次。返回半高宽（mm）、深度（mm，凹为正、凸为负），以及两次是否一致。"""
+    """用大小两个窗口各估一次。返回半高宽（mm）、深度（mm，凹为正、凸为负）、两次深度是否一致。
+
+    另外给出两次各自的宽度，和估出的坑中心（原图像素），用来检查宽度稳不稳。
+    """
     fits = [_fit(planes, clipped, xy, half) for half in (56, 44)]
     width, depth = np.mean([f[0] for f in fits]), np.mean([f[1] for f in fits])
     steady = not any(f[2] for f in fits) and abs(fits[0][1] - fits[1][1]) <= 0.3 * abs(depth)
-    return dict(width=float(width), depth=float(depth), steady=bool(steady))
+    return dict(width=float(width), depth=float(depth), steady=bool(steady),
+                widths=[float(f[0]) for f in fits], centre=tuple(np.mean([f[3] for f in fits], 0)))
+
+
+def size_and_depth(planes, clipped, xy):
+    """给报警的位置报宽度和深度（mm），估不准的为 None。
+
+    又浅又缓的坑，深度还稳，宽度却很依赖从哪里量起：旧照片上 2 号坑的起点挪 1.6 mm，宽度就从 17.9 mm 变成 10.9 mm。
+    所以从估出的坑中心再量一遍，几次的宽度相差三成以上，就不报宽度。
+    """
+    first = measure(planes, clipped, xy)
+    if not first["steady"]:
+        return None, None
+    widths = first["widths"] + measure(planes, clipped, first["centre"])["widths"]
+    return first["width"] if np.ptp(widths) <= 0.3 * first["width"] else None, first["depth"]

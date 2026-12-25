@@ -28,6 +28,13 @@ def heat_maps(name, frame, work, mode):
     return usable, [(seed, score_map(model, x, usable)) for seed, model in load_models(work, mode)]
 
 
+def weakest_and_strongest(found, ranks):
+    """最弱的真坑和最强的误报各多少分。没找到的真坑不算在内，一个也没有时按 0 分。"""
+    real = [found[r - 1][2] for r in ranks if r]
+    false = [c[2] for i, c in enumerate(found, 1) if i not in ranks]
+    return min(real, default=0.0), max(false, default=0.0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", default="data")
@@ -63,8 +70,9 @@ def main():
             add(label, found)
             if mode == "rgb":
                 ranks = ranks_of_pits(found, pits)
-                worst = min(found[r - 1][2] for r in ranks)
-                rest = max(c[2] for i, c in enumerate(found, 1) if i not in ranks)
+                worst, rest = weakest_and_strongest(found, ranks)
+                if None in ranks:
+                    print(f"  注意：有 {ranks.count(None)} 个真坑没找到，下面只按找到的算")
                 if alarm is None:  # 报警线只由旧图决定：最弱的真坑和最强的误报的中点
                     alarm = round((worst + rest) / 2, 3)
                     (out / "alarm.json").write_text(json.dumps({"alarm": alarm}), encoding="utf-8")
