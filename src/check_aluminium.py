@@ -111,8 +111,9 @@ def main():
     for r in rows:
         print("，".join(str(v) for v in r), f"{r[4] / max(r[5], 1):.0%}")
     share = {n: np.array([r[5] for r in rows if r[0] == PHOTOS[n] and r[1] != "全部"], float) for n in PHOTOS}
-    rate = np.array([r[4] / r[5] for r in rows if r[0] == PHOTOS["aluminium"] and r[1] != "全部"])
-    print(f"铝板照片如果和没见过的钢板照片一样，光照平缓的地方那么少，会查出 {(share['steel_b'] / share['steel_b'].sum() * rate).sum():.0%}")
+    rate = np.array([r[4] / max(r[5], 1) for r in rows if r[0] == PHOTOS["aluminium"] and r[1] != "全部"])
+    known = share["aluminium"] > 0  # 铝板照片上一个坑也没有的那一档，不知道查出率，不算进来
+    print(f"铝板照片如果和没见过的钢板照片一样，光照平缓的地方那么少，会查出 {(share['steel_b'][known] / share['steel_b'][known].sum() * rate[known]).sum():.0%}")
     path = Path(args.out) / "aluminium.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8-sig") as f:

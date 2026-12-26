@@ -1,13 +1,16 @@
 """细网格 AI 的考试：把课题方案里 9 种钢球压出的小坑放进真实照片，看能查出多少，同时数误报。
 
 报警线只由旧照片 steel_a 决定：最多允许 1 处误报（已知的 3 个大坑附近不算）。
-steel_a 用交叉验证的模型，steel_b 用只在 steel_a 上训练的模型。
+steel_a 用交叉验证的模型，steel_b 用只在 steel_a 上训练的模型。每张照片的成绩各写一个文件。
+
+加 --pair 考两张合判，并把合判的报警线存进 alarm_fine_pair.json，detect.py 合判时要用。
 """
 import argparse
 import csv
 import json
 import os
 import pickle
+from itertools import islice
 from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -15,6 +18,7 @@ import numpy as np
 
 import fine
 from frames import carry
+from fuse import best_near, merge_points
 from train_fine import SEEDS, folds
 
 BALLS, DEPTHS = (5, 10, 20), (0.02, 0.05, 0.10)  # 钢球直径和压入深度，mm
@@ -80,24 +84,11 @@ def both_positions(models, folder, turns, each):
         points, _, x = fine.scan(frame, light)
         return points, judge(name, frame, points, x, models)
 
-    def best_near(points, score, x, y, radius):
-        near = np.hypot(points[:, 0] - x, points[:, 1] - y) <= radius
-        return float(score[near].max()) if near.any() else 0.0
-
     # 原照片上的误报：两张照片的可疑点都要算，哪怕另一张的同一处没有反应
-    (ay, ax), _, _ = carry("steel_a", "steel_b", one, two)
-    (pa, sa), (pb, sb) = look("steel_a", one, one.light), look("steel_b", two, two.light)
-    places = [((x, y), (s + best_near(pb, sb, wx[y, x], wy[y, x], 5)) / 2) for (x, y), s in zip(pa, sa) if ok[y, x]]
-    for (x, y), s in zip(pb, sb):
-        u, v = ax[y, x], ay[y, x]
-        if 0 <= u < one.w - 1 and 0 <= v < one.h - 1 and ok[int(round(v)), int(round(u))]:
-            places.append(((u, v), (s + best_near(pa, sa, u, v, 5)) / 2))
-    false = []
-    for (x, y), s in sorted(places, key=lambda c: -c[1]):  # 同一处只算一次
-        if all(np.hypot(x - a, y - b) > 5 for (a, b), _ in false):
-            false.append(((x, y), s))
-    line = alarm_from(np.array([s for _, s in false]))
-    print("合判后原照片上最高的几个分数：", [round(float(s), 2) for _, s in false[:5]])
+    back, _, _ = carry("steel_a", "steel_b", one, two)
+    false = [p[2] for p in islice(merge_points(look("steel_a", one, one.light), look("steel_b", two, two.light), (wy, wx), back, ok), 5)]
+    line = alarm_from(np.array(false))
+    print("合判后原照片上最高的几个分数：", [round(s, 2) for s in false])
     tally = {}
     for turn in range(turns):
         rng, light_a, light_b, placed = np.random.default_rng(177 + turn), one.light.copy(), two.light.copy(), []
@@ -133,8 +124,11 @@ def main():
     parser.add_argument("--blur", type=float, help="改用别的镜头模糊（同色像素），看结果稳不稳；真实照片实测约 0.15～0.48")
     parser.add_argument("--distance", type=float, help="改用别的等效距离（mm），默认 372；按镜头焦距反推是 394")
     args = parser.parse_args()
-    fine.LENS_BLUR, fine.EFFECTIVE_MM = args.blur or fine.LENS_BLUR, args.distance or fine.EFFECTIVE_MM
-    tag = (f"_blur{args.blur:g}" if args.blur else "") + (f"_distance{args.distance:g}" if args.distance else "")
+    tag = ""  # 改了条件的成绩另存，不覆盖正式结果；--blur 0 是完全不糊，不能当成没有填
+    if args.blur is not None:
+        fine.LENS_BLUR, tag = args.blur, tag + f"_blur{args.blur:g}"
+    if args.distance is not None:
+        fine.EFFECTIVE_MM, tag = args.distance, tag + f"_distance{args.distance:g}"
     models, out = load_models(args.work), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     old = fine.load("steel_a", args.data)
@@ -145,6 +139,7 @@ def main():
     print(f"报警线：AI {ai_line:.3f}，只看物理规律 {plain_line:.2f}")
     if args.pair:
         line, tally, area = both_positions(models, args.data, args.maps, args.each)
+        (out / "alarm_fine_pair.json").write_text(json.dumps({"alarm": round(line, 3)}), encoding="utf-8")
         print(f"两张合起来：报警线 {line:.3f}（两张都看得清的 {area:.0f} 平方厘米里最多 {ALLOWED} 处误报）")
         rows, total = [], np.zeros(4, int)
         for (ball, depth, opening), (a, b, n) in sorted(tally.items(), key=lambda v: (v[0][1], v[0][0])):
@@ -159,8 +154,8 @@ def main():
             writer.writerow(["钢球_mm", "深度_mm", "坑口_mm", "两张合起来", "只看旧照片", "只看新照片", "总数"])
             writer.writerows(rows)
         return
-    rows = []
     for name in args.frames:
+        rows = []
         frame = fine.load(name, args.data)
         points, strength, x = fine.scan(frame, frame.light)
         clear = fine.away_from_known(frame, name)[points[:, 1], points[:, 0]]
@@ -180,12 +175,12 @@ def main():
         for (ball, depth, opening), (ai, plain, total) in sorted(tally.items(), key=lambda v: (v[0][1], v[0][0])):
             rows.append([name, ball, depth, opening, ai, plain, total])
             print(f"  钢球 {ball} mm 深 {depth:.2f} mm 坑口 {opening:.2f} mm：AI {ai}/{total}，物理规律 {plain}/{total}", flush=True)
-        main_set = [r for r in rows if r[0] == name and r[2] >= 0.05]
+        main_set = [r for r in rows if r[2] >= 0.05]
         print(f"  主指标（深 0.05 mm 以上）：AI {sum(r[4] for r in main_set)}/{sum(r[6] for r in main_set)}，物理规律 {sum(r[5] for r in main_set)}/{sum(r[6] for r in main_set)}")
-    with open(out / f"small_pits_ai_{'_'.join(args.frames)}{tag}.csv", "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.writer(f)
-        writer.writerow(["照片", "钢球_mm", "深度_mm", "坑口_mm", "AI查出", "物理规律查出", "总数"])
-        writer.writerows(rows)
+        with open(out / f"small_pits_ai_{name}{tag}.csv", "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            writer.writerow(["照片", "钢球_mm", "深度_mm", "坑口_mm", "AI查出", "物理规律查出", "总数"])
+            writer.writerows(rows)
 
 
 if __name__ == "__main__":
